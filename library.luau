@@ -16,7 +16,7 @@ end
 
 local Library = {
 	Name = "Hui-Gui",
-	Version = "3.0.0",
+	Version = "3.0.1",
 	Flags = {},
 	Options = {},
 	Themes = {},
@@ -39,7 +39,14 @@ local Library = {
 _G.__HuiGuiInstance = Library
 
 -- shared internal table keeps local count low across part 1 and part 2
-local _I = {}
+local _I = {
+	_autoBindId = 0,
+}
+
+function _I.nextBindKey()
+	_I._autoBindId += 1
+	return "__huigui_bind_" .. tostring(_I._autoBindId)
+end
 
 Library.Icons = {
 	logo = "rbxassetid://10734950309",
@@ -239,7 +246,7 @@ function _I.protectGui(gui)
 	end)
 end
 
--- resolve executor http implementation across common environments
+-- resolve executor http function across environments
 function _I.getRequestFunction()
 	if type(request) == "function" then
 		return request
@@ -443,7 +450,7 @@ function Library:LoadRemoteModule(url)
 	return result, nil
 end
 
--- hash url into a safe local filename for customasset disk cache
+-- hash url into safe local filename for customasset cache
 local function makeAssetFileName(url, customName)
 	if type(customName) == "string" and customName ~= "" then
 		return customName
@@ -456,7 +463,7 @@ local function makeAssetFileName(url, customName)
 	return "asset_" .. tostring(sum) .. "." .. string.lower(ext)
 end
 
--- resolves lucide names, rbxassetid, local files via getcustomasset, and remote image urls
+-- resolves lucide names, rbxassetid, local files via getcustomasset, and remote urls
 function Library:LoadCustomAsset(source, fileName)
 	if type(source) ~= "string" or source == "" then
 		return ""
@@ -568,7 +575,7 @@ function _I.resolveIconSync(icon)
 	return "", false
 end
 
--- applies icons without blocking ui build when fetching remote customasset files
+-- applies icons asynchronously when fetching remote customasset files
 function _I.applyIcon(imageObj, iconInput)
 	if not imageObj then
 		return false
@@ -658,7 +665,6 @@ function Library:SendTelegramMessage(botToken, chatId, text, parseMode)
 	return self:HttpPost(url, payload)
 end
 
--- optional monetization and tier system fully controlled by the hub author
 Library.Access = {
 	Mode = "Free",
 	CurrentTier = "Free",
@@ -777,7 +783,7 @@ function Library:GetAccessInfo()
 	}
 end
 
--- feature binder links ui flags to live runtime loops with auto cleanup
+-- feature binder links ui controls to runtime loops with or without flags
 local function createFeatureContext(flagName)
 	return {
 		Flag = flagName,
@@ -790,11 +796,11 @@ local function createFeatureContext(flagName)
 	}
 end
 
-local function updateFeatureEntry(entry, value)
+local function updateFeatureEntry(entry, value, isInitial)
 	if Library.Unloaded then
 		return
 	end
-	if type(entry.OnChanged) == "function" then
+	if (not isInitial or entry.Immediate) and type(entry.OnChanged) == "function" then
 		pcall(entry.OnChanged, value, entry.Context)
 	end
 	if type(value) ~= "boolean" then
@@ -842,51 +848,55 @@ local function updateFeatureEntry(entry, value)
 	end
 end
 
-function _I.notifyFeatureBindings(flagName, value)
-	if not flagName then
+function _I.notifyFeatureBindings(bindKey, value)
+	if not bindKey then
 		return
 	end
-	local list = Library._features[flagName]
+	local list = Library._features[bindKey]
 	if not list then
 		return
 	end
 	for _, entry in ipairs(list) do
-		updateFeatureEntry(entry, value)
+		updateFeatureEntry(entry, value, false)
 	end
 end
 
-function Library:BindFeature(flagName, definition)
-	assert(type(flagName) == "string" and flagName ~= "", "BindFeature requires a valid flag name")
+function Library:BindFeature(bindKey, definition, initialValue)
+	assert(type(bindKey) == "string" and bindKey ~= "", "BindFeature requires a valid key")
 	assert(type(definition) == "table", "BindFeature requires a handler table")
 
 	local entry = {
-		Flag = flagName,
+		Flag = bindKey,
 		OnEnable = definition.OnEnable,
 		OnDisable = definition.OnDisable,
 		OnStep = definition.OnStep,
 		OnChanged = definition.OnChanged,
 		OnCharacter = definition.OnCharacter,
 		RenderStep = definition.RenderStep == true,
+		Immediate = definition.Immediate == true,
 		Active = false,
 		StepConn = nil,
 		CharConn = nil,
-		Context = createFeatureContext(flagName),
+		Context = createFeatureContext(bindKey),
 	}
 
-	self._features[flagName] = self._features[flagName] or {}
-	table.insert(self._features[flagName], entry)
+	self._features[bindKey] = self._features[bindKey] or {}
+	table.insert(self._features[bindKey], entry)
 
-	local currentVal = self.Flags[flagName]
+	local currentVal = initialValue
+	if currentVal == nil then
+		currentVal = self.Flags[bindKey]
+	end
 	if currentVal ~= nil then
-		updateFeatureEntry(entry, currentVal)
+		updateFeatureEntry(entry, currentVal, true)
 	end
 
 	return {
 		Unbind = function()
 			if entry.Active then
-				updateFeatureEntry(entry, false)
+				updateFeatureEntry(entry, false, false)
 			end
-			local bucket = self._features[flagName]
+			local bucket = self._features[bindKey]
 			if bucket then
 				for i, item in ipairs(bucket) do
 					if item == entry then
@@ -900,7 +910,7 @@ function Library:BindFeature(flagName, definition)
 	}
 end
 
--- independent auth provider registry supporting external backends and custom validators
+-- independent auth provider registry for external key backends
 local Auth = {
 	Providers = {},
 }
@@ -1615,7 +1625,6 @@ function Library:Notify(options)
 	task.delay(duration, dismiss)
 end
 
--- reusable animated confirmation dialog for window close warning or custom prompts
 function Library:CreateConfirmModal(options)
 	options = options or {}
 	local title = options.Title or "Confirm Action"
@@ -1808,7 +1817,6 @@ function Library:CreateConfirmModal(options)
 	end)
 end
 
--- upgrade modal opens when a user clicks a locked paid feature
 function Library:OpenUpgradeModal(requiredTier, featureName)
 	local tierText = (requiredTier == true and "Paid") or tostring(requiredTier or "Pro")
 	local perks = self.Access.Perks or {}
@@ -2681,6 +2689,22 @@ function Library:CreatePlayerCardWidget(options)
 			userId = target
 			display = "User " .. tostring(target)
 			handle = "ID " .. tostring(target)
+		elseif type(target) == "string" and target ~= "" then
+			local found = Services.Players:FindFirstChild(target)
+			if found and found:IsA("Player") then
+				userId = found.UserId
+				display = found.DisplayName
+				handle = "@" .. found.Name
+			else
+				display = target
+				handle = "@" .. target
+				task.spawn(function()
+					local ok, uid = pcall(Services.Players.GetUserIdFromNameAsync, Services.Players, target)
+					if ok and uid then
+						widget:SetPlayer(uid)
+					end
+				end)
+			end
 		end
 		nameLbl.Text = display
 		subLbl.Text = handle
@@ -3145,7 +3169,7 @@ function _I.refreshTierLocks()
 	end
 end
 
--- overlay intercepts input on paid features until current tier meets requirement
+-- overlay intercepts input on paid features until active tier meets requirement
 function _I.applyTierLock(container, requiredTier, featureName, cornerRadius)
 	if requiredTier == nil or requiredTier == false or requiredTier == "" then
 		return nil
@@ -3246,6 +3270,104 @@ local function resolveTargetPlayer(target)
 		return lp, lp.UserId, lp.DisplayName, "@" .. lp.Name
 	end
 	return nil, 1, "Guest", "@guest"
+end
+
+-- solves motor6d joints and accessory attachments so hair and hats sit on the head inside viewportframe
+local function solveModelRig(model)
+	local root = model:FindFirstChild("HumanoidRootPart")
+		or model.PrimaryPart
+		or model:FindFirstChild("UpperTorso")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChildWhichIsA("BasePart")
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+
+	model.PrimaryPart = root
+	root.CFrame = CFrame.new(0, 0, 0)
+
+	local adj = {}
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("JointInstance") and desc.Part0 and desc.Part1 then
+			adj[desc.Part0] = adj[desc.Part0] or {}
+			adj[desc.Part1] = adj[desc.Part1] or {}
+			table.insert(adj[desc.Part0], { joint = desc, other = desc.Part1, forward = true })
+			table.insert(adj[desc.Part1], { joint = desc, other = desc.Part0, forward = false })
+		end
+	end
+
+	local visited = { [root] = true }
+	local queue = { root }
+	local qHead = 1
+	while qHead <= #queue do
+		local part = queue[qHead]
+		qHead += 1
+		local edges = adj[part]
+		if edges then
+			for _, edge in ipairs(edges) do
+				local other = edge.other
+				if not visited[other] then
+					visited[other] = true
+					if edge.forward then
+						other.CFrame = part.CFrame * edge.joint.C0 * edge.joint.C1:Inverse()
+					else
+						other.CFrame = part.CFrame * edge.joint.C1 * edge.joint.C0:Inverse()
+					end
+					table.insert(queue, other)
+				end
+			end
+		end
+	end
+
+	local bodyAttachments = {}
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Attachment") and desc.Parent and desc.Parent:IsA("BasePart") then
+			if not desc:FindFirstAncestorOfClass("Accessory") then
+				bodyAttachments[desc.Name] = desc
+			end
+		end
+	end
+
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("Accessory") then
+			local handle = desc:FindFirstChild("Handle") or desc:FindFirstChildWhichIsA("BasePart")
+			if handle and handle:IsA("BasePart") then
+				local placed = false
+				local rigid = desc:FindFirstChildWhichIsA("RigidConstraint", true)
+				if rigid and rigid.Attachment0 and rigid.Attachment1 then
+					local a0, a1 = rigid.Attachment0, rigid.Attachment1
+					local p0, p1 = a0.Parent, a1.Parent
+					if p0 == handle and p1 and p1:IsA("BasePart") then
+						handle.CFrame = p1.CFrame * a1.CFrame * a0.CFrame:Inverse()
+						placed = true
+					elseif p1 == handle and p0 and p0:IsA("BasePart") then
+						handle.CFrame = p0.CFrame * a0.CFrame * a1.CFrame:Inverse()
+						placed = true
+					end
+				end
+
+				if not placed then
+					for _, child in ipairs(handle:GetChildren()) do
+						if child:IsA("Attachment") then
+							local targetAtt = bodyAttachments[child.Name]
+							if targetAtt and targetAtt.Parent and targetAtt.Parent:IsA("BasePart") then
+								handle.CFrame = targetAtt.Parent.CFrame * targetAtt.CFrame * child.CFrame:Inverse()
+								placed = true
+								break
+							end
+						end
+					end
+				end
+
+				if not placed and not visited[handle] then
+					local headPart = model:FindFirstChild("Head")
+					if headPart and headPart:IsA("BasePart") then
+						handle.CFrame = headPart.CFrame * CFrame.new(0, 0.5, 0) * desc.AttachmentPoint:Inverse()
+					end
+				end
+			end
+		end
+	end
 end
 
 function _I.buildAvatar2D(parent, opts)
@@ -3381,7 +3503,6 @@ function _I.buildAvatar2D(parent, opts)
 	return Control
 end
 
--- builds a 3d character preview with auto spin and mouse drag rotation
 function _I.buildAvatar3D(parent, opts)
 	opts = opts or {}
 	local height = opts.Height or 200
@@ -3454,7 +3575,7 @@ function _I.buildAvatar3D(parent, opts)
 
 	local yaw = opts.StartAngle or 0
 	local pitch = opts.Pitch or 8
-	local camDist = 6.2
+	local camDist = 6.5
 	local dragging = false
 	local lastMouse = nil
 	local activeModel = nil
@@ -3477,19 +3598,35 @@ function _I.buildAvatar3D(parent, opts)
 			return
 		end
 		for _, desc in ipairs(model:GetDescendants()) do
+			if desc:IsA("LuaSourceContainer")
+				or desc:IsA("Sound")
+				or desc:IsA("ForceField")
+				or desc:IsA("ParticleEmitter")
+				or desc:IsA("Trail")
+				or desc:IsA("Beam") then
+				desc:Destroy()
+			elseif desc:IsA("Humanoid") then
+				desc.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+				desc.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+			end
+		end
+
+		model.Parent = world
+		solveModelRig(model)
+
+		for _, desc in ipairs(model:GetDescendants()) do
 			if desc:IsA("BasePart") then
 				desc.Anchored = true
 				desc.CanCollide = false
-			elseif desc:IsA("LuaSourceContainer") or desc:IsA("Sound") or desc:IsA("ForceField") then
-				desc:Destroy()
 			end
 		end
-		model.Parent = world
+
 		local bbCf, bbSize = model:GetBoundingBox()
 		local pivot = model:GetPivot()
 		model:PivotTo(pivot + (-bbCf.Position))
+
 		local fovRad = math.rad(cam.FieldOfView)
-		camDist = math.clamp((bbSize.Y * 0.56) / math.tan(fovRad * 0.5) + bbSize.Z * 0.55, 3.2, 16)
+		camDist = math.clamp((bbSize.Y * 0.62) / math.tan(fovRad * 0.5) + math.max(bbSize.X, bbSize.Z) * 0.42, 3.5, 18)
 		updateCamera()
 	end
 
@@ -3567,7 +3704,7 @@ function _I.buildAvatar3D(parent, opts)
 			end
 			if model then
 				mountModel(model)
-				badgeLbl.Text = opts.Title or display
+				badgeLbl.Text = display
 			else
 				badgeLbl.Text = "Avatar unavailable"
 			end
@@ -3788,7 +3925,6 @@ function _I.buildPlanCard(parent, opts)
 	return { Container = card, Refresh = refreshCard }
 end
 
--- floating restore pill shown when the window is minimized via the topbar button
 function _I.createMinimizeDock(title, iconSource, onRestore)
 	local dock = _I.createInstance("CanvasGroup", {
 		Name = "MinimizedDock",
@@ -3833,8 +3969,7 @@ function _I.createMinimizeDock(title, iconSource, onRestore)
 		Parent = btn,
 	})
 	_I.bindTheme(iconImg, "ImageColor3", "AccentHover")
-	local hasIcon = _I.applyIcon(iconImg, iconSource or "sparkles")
-	iconImg.Visible = hasIcon
+	iconImg.Visible = _I.applyIcon(iconImg, iconSource or "sparkles")
 
 	local lbl = _I.createInstance("TextLabel", {
 		Size = UDim2.new(0, 0, 1, 0),
@@ -4246,9 +4381,18 @@ function Library:CreateWindow(config)
 			FillDirection = Enum.FillDirection.Horizontal,
 			VerticalAlignment = Enum.VerticalAlignment.Center,
 			SortOrder = Enum.SortOrder.LayoutOrder,
-			Padding = UDim.new(0, 6),
+			Padding = UDim.new(0, 4),
 		}),
 	})
+
+	-- allow scrolling overflowing tabs horizontally with mouse wheel
+	tabStrip.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseWheel then
+			local maxX = math.max(0, tabStrip.AbsoluteCanvasSize.X - tabStrip.AbsoluteSize.X)
+			local nextX = math.clamp(tabStrip.CanvasPosition.X - input.Position.Z * 36, 0, maxX)
+			tabStrip.CanvasPosition = Vector2.new(nextX, 0)
+		end
+	end)
 
 	local tabIndicator = _I.createInstance("Frame", {
 		AnchorPoint = Vector2.new(0, 1),
@@ -4287,8 +4431,8 @@ function Library:CreateWindow(config)
 	end
 
 	local function syncTopBarLayout(animated)
-		local brandRight = 14 + brandHolder.AbsoluteSize.X + 14
-		local rightReserve = controlsWidth + (searchOpen and 180 or 30) + 26
+		local brandRight = 14 + brandHolder.AbsoluteSize.X + 12
+		local rightReserve = controlsWidth + (searchOpen and 180 or 30) + 24
 		local targetPos = UDim2.fromOffset(brandRight, 0)
 		local targetSize = UDim2.new(1, -(brandRight + rightReserve), 1, 0)
 		if animated then
@@ -4708,11 +4852,11 @@ function Library:CreateWindow(config)
 			Parent = tabStrip,
 		}, {
 			_I.createInstance("UICorner", { CornerRadius = UDim.new(0, 7) }),
-			_I.createInstance("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }),
+			_I.createInstance("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }),
 			_I.createInstance("UIListLayout", {
 				FillDirection = Enum.FillDirection.Horizontal,
 				VerticalAlignment = Enum.VerticalAlignment.Center,
-				Padding = UDim.new(0, 6),
+				Padding = UDim.new(0, 5),
 			}),
 		})
 		_I.bindTheme(tabBtn, "BackgroundColor3", "SurfaceAlt")
@@ -4733,7 +4877,7 @@ function Library:CreateWindow(config)
 			AutomaticSize = Enum.AutomaticSize.X,
 			BackgroundTransparency = 1,
 			Font = Enum.Font.GothamMedium,
-			TextSize = 13,
+			TextSize = 12,
 			Text = tabTitle,
 			Parent = tabBtn,
 		})
@@ -4842,6 +4986,7 @@ function Library:CreateWindow(config)
 			local toggleable = secOptions.Toggleable == true
 			local secEnabled = secOptions.Default ~= false
 			local secFlag = secOptions.Flag
+			local secBindKey = secFlag or _I.nextBindKey()
 			local targetCol = (string.lower(side) == "right") and self.Right or self.Left
 
 			local Section = {
@@ -4977,8 +5122,8 @@ function Library:CreateWindow(config)
 					self.Enabled = state and true or false
 					if secFlag then
 						Library.Flags[secFlag] = self.Enabled
-						_I.notifyFeatureBindings(secFlag, self.Enabled)
 					end
+					_I.notifyFeatureBindings(secBindKey, self.Enabled)
 					_I.tween(pill, 0.2, {
 						BackgroundColor3 = self.Enabled and Library.Theme.Accent or Library.Theme.Control,
 					})
@@ -5014,8 +5159,7 @@ function Library:CreateWindow(config)
 				end
 
 				function Section:BindFeature(def)
-					assert(secFlag, "Section requires a Flag to use BindFeature")
-					return Library:BindFeature(secFlag, def)
+					return Library:BindFeature(secBindKey, def, self.Enabled)
 				end
 
 				pill.MouseButton1Click:Connect(function()
@@ -5045,6 +5189,7 @@ function Library:CreateWindow(config)
 				local style = opts.Style or "Checkbox"
 				local value = opts.Default == true
 				local flag = opts.Flag
+				local bindKey = flag or _I.nextBindKey()
 
 				local row = _I.createInstance("Frame", {
 					Size = UDim2.new(1, 0, 0, 26),
@@ -5168,8 +5313,8 @@ function Library:CreateWindow(config)
 					self.Value = state and true or false
 					if flag then
 						Library.Flags[flag] = self.Value
-						_I.notifyFeatureBindings(flag, self.Value)
 					end
+					_I.notifyFeatureBindings(bindKey, self.Value)
 					updateVisual(self.Value)
 					if not silent and type(opts.Callback) == "function" then
 						task.spawn(opts.Callback, self.Value)
@@ -5181,8 +5326,7 @@ function Library:CreateWindow(config)
 				end
 
 				function Control:BindFeature(def)
-					assert(flag, "Toggle requires a Flag to use BindFeature")
-					return Library:BindFeature(flag, def)
+					return Library:BindFeature(bindKey, def, self.Value)
 				end
 
 				lbl.MouseButton1Click:Connect(function()
@@ -5198,6 +5342,7 @@ function Library:CreateWindow(config)
 					cpOpts = cpOpts or {}
 					local cpVal = cpOpts.Default or Library.Theme.Accent
 					local cpFlag = cpOpts.Flag
+					local cpBindKey = cpFlag or _I.nextBindKey()
 					local CP = { Value = cpVal, Flag = cpFlag }
 
 					local swatch = _I.createInstance("TextButton", {
@@ -5225,8 +5370,8 @@ function Library:CreateWindow(config)
 						swatch.BackgroundColor3 = color
 						if cpFlag then
 							Library.Flags[cpFlag] = color
-							_I.notifyFeatureBindings(cpFlag, color)
 						end
+						_I.notifyFeatureBindings(cpBindKey, color)
 						if not silent and type(cpOpts.Callback) == "function" then
 							task.spawn(cpOpts.Callback, color)
 						end
@@ -5237,8 +5382,7 @@ function Library:CreateWindow(config)
 					end
 
 					function CP:BindFeature(def)
-						assert(cpFlag, "ColorPicker requires a Flag to use BindFeature")
-						return Library:BindFeature(cpFlag, def)
+						return Library:BindFeature(cpBindKey, def, self.Value)
 					end
 
 					swatch.MouseButton1Click:Connect(function()
@@ -5257,6 +5401,7 @@ function Library:CreateWindow(config)
 				function Control:AddKeybind(kbOpts)
 					kbOpts = kbOpts or {}
 					local kbFlag = kbOpts.Flag
+					local kbBindKey = kbFlag or _I.nextBindKey()
 					local currentKey = kbOpts.Default
 					local mode = kbOpts.Mode or "Toggle"
 					local listening = false
@@ -5298,8 +5443,8 @@ function Library:CreateWindow(config)
 						pillBtn.Text = self.KeyName
 						if kbFlag then
 							Library.Flags[kbFlag] = newKey
-							_I.notifyFeatureBindings(kbFlag, newKey)
 						end
+						_I.notifyFeatureBindings(kbBindKey, newKey)
 						_I.refreshKeybindList()
 						if not silent and type(kbOpts.ChangedCallback) == "function" then
 							task.spawn(kbOpts.ChangedCallback, newKey)
@@ -5312,6 +5457,10 @@ function Library:CreateWindow(config)
 
 					function KB:GetState()
 						return self.Active
+					end
+
+					function KB:BindFeature(def)
+						return Library:BindFeature(kbBindKey, def, self.Key)
 					end
 
 					pillBtn.MouseButton1Click:Connect(function()
@@ -5419,6 +5568,7 @@ function Library:CreateWindow(config)
 				local step = opts.Step or 1
 				local suffix = opts.Suffix or ""
 				local flag = opts.Flag
+				local bindKey = flag or _I.nextBindKey()
 				local value = math.clamp(opts.Default or minVal, minVal, maxVal)
 
 				local decimals = 0
@@ -5527,8 +5677,8 @@ function Library:CreateWindow(config)
 					self.Value = snapped
 					if flag then
 						Library.Flags[flag] = snapped
-						_I.notifyFeatureBindings(flag, snapped)
 					end
+					_I.notifyFeatureBindings(bindKey, snapped)
 					local alpha = (maxVal > minVal) and ((snapped - minVal) / (maxVal - minVal)) or 0
 					_I.tween(fill, 0.08, { Size = UDim2.fromScale(alpha, 1) }, Enum.EasingStyle.Quad)
 					valLbl.Text = formatVal(snapped)
@@ -5542,8 +5692,7 @@ function Library:CreateWindow(config)
 				end
 
 				function Control:BindFeature(def)
-					assert(flag, "Slider requires a Flag to use BindFeature")
-					return Library:BindFeature(flag, def)
+					return Library:BindFeature(bindKey, def, self.Value)
 				end
 
 				local sliding = false
@@ -5584,6 +5733,7 @@ function Library:CreateWindow(config)
 				local values = opts.Values or {}
 				local multi = opts.Multi == true
 				local flag = opts.Flag
+				local bindKey = flag or _I.nextBindKey()
 
 				local selected
 				if multi then
@@ -5700,8 +5850,8 @@ function Library:CreateWindow(config)
 					displayLbl.Text = getSummaryText()
 					if flag then
 						Library.Flags[flag] = self.Value
-						_I.notifyFeatureBindings(flag, self.Value)
 					end
+					_I.notifyFeatureBindings(bindKey, self.Value)
 					if not silent and type(opts.Callback) == "function" then
 						task.spawn(opts.Callback, self.Value)
 					end
@@ -5717,8 +5867,7 @@ function Library:CreateWindow(config)
 				end
 
 				function Control:BindFeature(def)
-					assert(flag, "Dropdown requires a Flag to use BindFeature")
-					return Library:BindFeature(flag, def)
+					return Library:BindFeature(bindKey, def, self.Value)
 				end
 
 				trigger.MouseButton1Click:Connect(function()
@@ -5998,6 +6147,7 @@ function Library:CreateWindow(config)
 				opts = opts or {}
 				local title = opts.Title or "Input"
 				local flag = opts.Flag
+				local bindKey = flag or _I.nextBindKey()
 				local value = tostring(opts.Default or "")
 
 				local holder = _I.createInstance("Frame", {
@@ -6054,8 +6204,8 @@ function Library:CreateWindow(config)
 					box.Text = str
 					if flag then
 						Library.Flags[flag] = str
-						_I.notifyFeatureBindings(flag, str)
 					end
+					_I.notifyFeatureBindings(bindKey, str)
 					if not silent and type(opts.Callback) == "function" then
 						task.spawn(opts.Callback, str)
 					end
@@ -6063,6 +6213,10 @@ function Library:CreateWindow(config)
 
 				function Control:GetValue()
 					return self.Value
+				end
+
+				function Control:BindFeature(def)
+					return Library:BindFeature(bindKey, def, self.Value)
 				end
 
 				box.Focused:Connect(function()
@@ -6084,6 +6238,7 @@ function Library:CreateWindow(config)
 				opts = opts or {}
 				local title = opts.Title or "Color"
 				local flag = opts.Flag
+				local bindKey = flag or _I.nextBindKey()
 				local value = opts.Default or Library.Theme.Accent
 
 				local row = _I.createInstance("Frame", {
@@ -6133,8 +6288,8 @@ function Library:CreateWindow(config)
 					swatch.BackgroundColor3 = col
 					if flag then
 						Library.Flags[flag] = col
-						_I.notifyFeatureBindings(flag, col)
 					end
+					_I.notifyFeatureBindings(bindKey, col)
 					if not silent and type(opts.Callback) == "function" then
 						task.spawn(opts.Callback, col)
 					end
@@ -6145,8 +6300,7 @@ function Library:CreateWindow(config)
 				end
 
 				function Control:BindFeature(def)
-					assert(flag, "ColorPicker requires a Flag to use BindFeature")
-					return Library:BindFeature(flag, def)
+					return Library:BindFeature(bindKey, def, self.Value)
 				end
 
 				swatch.MouseButton1Click:Connect(function()
@@ -6166,6 +6320,7 @@ function Library:CreateWindow(config)
 				opts = opts or {}
 				local title = opts.Title or "Keybind"
 				local flag = opts.Flag
+				local bindKey = flag or _I.nextBindKey()
 				local currentKey = opts.Default
 				local mode = opts.Mode or "Toggle"
 				local listening = false
@@ -6227,8 +6382,8 @@ function Library:CreateWindow(config)
 					btn.Text = self.KeyName
 					if flag then
 						Library.Flags[flag] = newKey
-						_I.notifyFeatureBindings(flag, newKey)
 					end
+					_I.notifyFeatureBindings(bindKey, newKey)
 					_I.refreshKeybindList()
 					if not silent and type(opts.ChangedCallback) == "function" then
 						task.spawn(opts.ChangedCallback, newKey)
@@ -6241,6 +6396,10 @@ function Library:CreateWindow(config)
 
 				function KB:GetState()
 					return self.Active
+				end
+
+				function KB:BindFeature(def)
+					return Library:BindFeature(bindKey, def, self.Key)
 				end
 
 				btn.MouseButton1Click:Connect(function()
